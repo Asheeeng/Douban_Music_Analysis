@@ -43,7 +43,7 @@ def response(html, start=0, status=200):
 class ParserTests(unittest.TestCase):
     def test_saved_html_has_real_gaps(self):
         for start, missing in ((75, 82), (100, 111), (125, 133)):
-            html = (PROJECT / "output" / "debug_pages" / f"page_start_{start}.html").read_text()
+            html = (PROJECT / "history" / "output_20261019_161030_277532" / "debug_pages" / f"page_start_{start}.html").read_text()
             records, diagnostic = app.parse_music_page(html, start, "测试")
             self.assertEqual(len(records), 24)
             self.assertEqual(diagnostic["有效专辑链接条目数"], 24)
@@ -194,6 +194,47 @@ class FailureProtectionTests(unittest.TestCase):
             with patch.object(Path, "rename", rename), self.assertRaises(OSError):
                 app.publish_outputs(stage, output)
             self.assertEqual((output / "data.csv").read_bytes(), b"old")
+
+
+
+class DashboardTests(unittest.TestCase):
+    def test_dashboard_uses_current_records_and_handles_nulls(self):
+        raw = pd.DataFrame(app.parse_music_page(page(indices=(0, 2)), 0, "测试")[0], columns=app.COLUMNS)
+        clean = app.clean_data(raw)
+        clean.loc[0, "专辑名称"] = "</script><script>alert(1)</script>"
+        clean.loc[0, "发行年份"] = pd.NA
+        clean.loc[0, "豆瓣评分"] = float("nan")
+        clean.loc[0, "评价人数"] = pd.NA
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            check = {"完成时间": "2026-12-01T12:00:00+08:00", "缺失名次": [2]}
+            app.generate_dashboard(clean, check, folder)
+            app.validate_dashboard(folder, clean)
+            content = (folder / app.DASHBOARD_NAME).read_text(encoding="utf-8")
+            self.assertIn("本次收录 2 条记录", content)
+            self.assertIn("缺失榜单名次：2", content)
+            self.assertIn("2026-12-01T12:00:00+08:00", content)
+            self.assertNotIn("</script><script>alert(1)</script>", content)
+            self.assertIn("plotly.js v", content)
+            changed = clean.copy()
+            changed.loc[1, "豆瓣评分"] = 8.0
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                app.validate_dashboard(folder, changed)
+
+    def test_dashboard_failure_does_not_publish(self):
+        raw = pd.DataFrame(app.parse_music_page(page(), 0, "测试")[0], columns=app.COLUMNS)
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            output.mkdir()
+            sentinel = output / app.DASHBOARD_NAME
+            sentinel.write_text("previous valid dashboard", encoding="utf-8")
+            with patch.object(app, "crawl_all_pages", return_value=(raw, [])), \
+                    patch.object(app, "visualize", return_value=[]), \
+                    patch.object(app, "write_reports", return_value={}), \
+                    patch.object(app, "generate_dashboard", side_effect=OSError("模拟看板生成失败")):
+                with self.assertRaisesRegex(OSError, "模拟看板生成失败"):
+                    app.run_pipeline(output)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "previous valid dashboard")
 
 
 if __name__ == "__main__":

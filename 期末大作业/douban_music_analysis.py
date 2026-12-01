@@ -8,7 +8,10 @@ Python 3.11；依赖 requests、beautifulsoup4、pandas、matplotlib。
 
 from __future__ import annotations
 
+import argparse
+import html as html_lib
 import json
+import webbrowser
 import logging
 import os
 import re
@@ -56,6 +59,7 @@ CHART_NAMES = [
     "01_音乐流派分布.png", "02_年代分布.png", "03_评分分布.png",
     "04_评分与评价人数.png", "05_歌手上榜数量.png",
 ]
+DASHBOARD_NAME = "豆瓣音乐_交互式数据看板.html"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -422,6 +426,65 @@ def write_reports(raw, clean, pages, charts, run_dir):
     return check
 
 
+
+def dashboard_records(df: pd.DataFrame) -> list[dict]:
+    """将本次清洗数据转换成看板 JSON；保留空值，不伪造评分。"""
+    def number(value, cast):
+        return None if pd.isna(value) else cast(value)
+
+    def string(value):
+        return "" if pd.isna(value) else str(value)
+
+    return [
+        {"rank": int(row["榜单名次"]), "id": str(row["专辑ID"]),
+         "title": string(row["专辑名称"]), "artist": string(row["歌手"]),
+         "genre": string(row["音乐流派"]), "year": number(row["发行年份"], int),
+         "score": number(row["豆瓣评分"], float), "votes": number(row["评价人数"], int),
+         "url": string(row["专辑链接"]), "type": string(row["唱片类型"])}
+        for row in df.to_dict("records")
+    ]
+
+
+def generate_dashboard(df: pd.DataFrame, check: dict, run_dir: Path):
+    """复用原版样式和内嵌 Plotly，仅使用本次 DataFrame 生成离线看板。"""
+    template_dir = PROJECT_DIR / "templates"
+    template = (template_dir / "dashboard.html").read_text(encoding="utf-8")
+    # 固定保留的历史网页只提供第三方 Plotly 脚本，不读取其历史业务数据。
+    reference = (template_dir / "dashboard_plotly_reference.html").read_text(encoding="utf-8")
+    start = reference.index("<script>/**")
+    end = reference.index("</script>", start) + len("</script>")
+    plotly = reference[start:end]
+    if "plotly.js v" not in plotly[:300]:
+        raise ValueError("离线 Plotly 资源无效")
+    payload = json.dumps(dashboard_records(df), ensure_ascii=False, allow_nan=False)
+    # 防止网页来源文字提前关闭 script 标签或注入 HTML。
+    payload = payload.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    values = {
+        "__DASHBOARD_PLOTLY__": plotly,
+        "__DASHBOARD_DATA__": payload,
+        "__DASHBOARD_DATE__": html_lib.escape(str(check["完成时间"])),
+        "__DASHBOARD_COUNT__": str(len(df)),
+        "__DASHBOARD_MISSING__": html_lib.escape("、".join(map(str, check["缺失名次"])) or "无"),
+    }
+    if any(key not in template for key in values):
+        raise ValueError("看板模板缺少必要占位符")
+    page = re.sub(r"__DASHBOARD_[A-Z]+__", lambda match: values[match.group()], template)
+    (run_dir / DASHBOARD_NAME).write_text(page, encoding="utf-8")
+    LOGGER.info("交互式数据看板生成：%s（%s 条）", DASHBOARD_NAME, len(df))
+
+
+def validate_dashboard(run_dir: Path, clean: pd.DataFrame):
+    """从 HTML 读回全部嵌入记录，确保与本次清洗数据一致。"""
+    page = (run_dir / DASHBOARD_NAME).read_text(encoding="utf-8")
+    marker = '<script id="dashboard-data" type="application/json">'
+    _, found, rest = page.partition(marker)
+    if not found or "</script>" not in rest or not page.endswith("</html>"):
+        raise ValueError("交互式数据看板结构不完整")
+    payload = json.loads(rest.split("</script>", 1)[0])
+    if payload != dashboard_records(clean):
+        raise ValueError("交互式数据看板与清洗后数据不一致")
+
+
 def validate_outputs(run_dir: Path, raw: pd.DataFrame, clean: pd.DataFrame):
     """真正读回文件核对，写文件或绘图失败均不能发布正式结果。"""
     for suffix, expected in (("原始数据", raw), ("清洗后", clean)):
@@ -431,6 +494,7 @@ def validate_outputs(run_dir: Path, raw: pd.DataFrame, clean: pd.DataFrame):
         for key in ("榜单名次", "专辑ID", "专辑名称", "专辑别名", "歌手", "发行日期", "音乐流派", "专辑链接"):
             if saved[key].astype(str).tolist() != expected[key].astype(str).tolist():
                 raise ValueError(f"{suffix} CSV 的{key}写入后不一致")
+    validate_dashboard(run_dir, clean)
     for name in CHART_NAMES:
         pixels = mpimg.imread(run_dir / name)
         if min(pixels.shape[:2]) < 500 or pixels[:, :, :3].std() < 0.01:
@@ -466,6 +530,7 @@ def run_pipeline(output_dir: Path = OUTPUT_DIR):
         clean.to_csv(run_dir / "豆瓣音乐Top250_清洗后.csv", index=False, encoding="utf-8-sig")
         charts = visualize(clean, run_dir)
         check = write_reports(raw, clean, pages, charts, run_dir)
+        generate_dashboard(clean, check, run_dir)
         validate_outputs(run_dir, raw, clean)
         publish_outputs(run_dir, output_dir)
     except BaseException:
@@ -482,7 +547,10 @@ def run_pipeline(output_dir: Path = OUTPUT_DIR):
     return check
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="豆瓣音乐 Top 250 数据采集与可视化")
+    parser.add_argument("--open-dashboard", action="store_true", help="成功发布后自动打开本地交互式看板")
+    args = parser.parse_args(argv)
     log_dir = PROJECT_DIR / "logs"
     log_dir.mkdir(exist_ok=True)
     log_path = log_dir / f"运行_{now():%Y%m%d_%H%M%S_%f}.log"
@@ -500,6 +568,12 @@ def main() -> int:
         return 1
     LOGGER.info("完成：%s 条真实唱片；缺失名次 %s；输出目录 %s",
                 check["清洗后记录数"], check["缺失名次"] or "无", OUTPUT_DIR)
+    if args.open_dashboard:
+        try:
+            if not webbrowser.open((OUTPUT_DIR / DASHBOARD_NAME).resolve().as_uri()):
+                LOGGER.warning("无法自动打开浏览器，请手动打开 %s", OUTPUT_DIR / DASHBOARD_NAME)
+        except Exception:
+            LOGGER.warning("浏览器打开失败，请手动打开看板", exc_info=True)
     return 0
 
 

@@ -8,8 +8,10 @@ Python 3.11 课程大作业。项目只有一个业务主程序：`douban_music_
 
 ```bash
 cd /Users/suis/Developer/2026-2027Works/Python_works/douban_music_analysis
-.venv/bin/python douban_music_analysis.py
+.venv/bin/python "期末大作业/douban_music_analysis.py" --open-dashboard
 ```
+
+不需要自动打开浏览器时，省略 `--open-dashboard`。每次成功运行均生成离线交互式看板。
 
 依赖为 requests、beautifulsoup4、pandas、matplotlib，已列在 `requirements.txt` 中。当前 macOS 环境使用 PingFang SC 显示中文图表。
 
@@ -23,6 +25,7 @@ cd /Users/suis/Developer/2026-2027Works/Python_works/douban_music_analysis
 
 - `豆瓣音乐Top250_原始数据.csv`、`豆瓣音乐Top250_清洗后.csv`：UTF-8 BOM 编码，可直接用 Excel 打开。
 - `01_音乐流派分布.png`、`02_年代分布.png`、`03_评分分布.png`、`04_评分与评价人数.png`、`05_歌手上榜数量.png`。
+- `豆瓣音乐_交互式数据看板.html`：内嵌本次清洗数据和 Plotly，可离线打开，支持搜索、流派、年代、评分筛选及五图联动。
 - `统计摘要.txt`：真实条数、平均评分、字段缺失情况和各图统计口径。
 - `缺失名次核查报告.txt`：十页的 DOM 数量、有效链接数量、原始 onclick 索引、真实名次和缺口原因。
 - `运行核查.json`：以上数据的机器可读版本，包括 HTML 校验值和各图计数。
@@ -46,12 +49,14 @@ HTTP 200 后仍检查榜单标题、当前页码、页尾、条目链接和真�
 
 临时连接中断、超时最多等待 5 秒后重试一次；不为凑足 250 条重试，不关闭 TLS 证书校验。失败时返回非零退出码，实际异常和失败证据保存在 `logs/`。
 
-CSV、五张图和报告先在临时目录中生成并读回校验，全部成功后才整体替换 `output/`。上一份输出自动归档到 `history/output_时间/`；中途失败不会覆盖正式结果。历史源码保存在 `history/douban_music_analysis_full.py.bak`，无需运行。
+CSV、五张图、交互式 HTML 看板和报告先在临时目录中生成并读回校验，全部成功后才整体替换 `output/`。上一份输出自动归档到 `history/output_时间/`；中途失败不会覆盖正式结果。历史源码保存在 `history/douban_music_analysis_full.py.bak`，无需运行。
 
 ## 本地测试
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s "期末大作业/tests" -v
 ```
 
 测试不发送网络请求，覆盖真实名次跳号、特殊字符、字段缺失、多标签、重复数据、有限重试、网站访问限制和失败保护。
+
+看板模板位于 `期末大作业/templates/`；其中 `dashboard_plotly_reference.html` 固定保存原始离线网页，只提取内嵌 Plotly 库，旧数据不会参与新看板生成。原始 2026-10-19 数据及答辩材料保留。看板生成或读回校验失败时不发布新输出。
